@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {
   CallToolRequestSchema,
@@ -318,6 +319,7 @@ export class Router extends EventEmitter {
         })
         return r
       } catch (e) {
+        if (e instanceof UnauthorizedError) void up.authLost()
         this.activity.add({ ...base, name: tool.name, serverId: up.cfg.id, server: up.cfg.name, ms: Date.now() - started, ok: false, error: errMsg(e) })
         return { isError: true, content: [{ type: 'text', text: `${up.cfg.name}: ${errMsg(e)}` }] }
       }

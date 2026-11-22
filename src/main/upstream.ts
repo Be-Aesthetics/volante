@@ -86,9 +86,21 @@ interface AuthState {
   verifier?: string
 }
 
+/**
+ * How long after a successful refresh a request to wipe the tokens is ignored when it isn't
+ * known which refresh token was refused. A request that raced the refresh and lost
+ * (invalid_grant on the old refresh token) must not throw away the tokens the winner just saved.
+ */
+const FRESH_TOKENS_MS = 10_000
+/** How long a successful refresh answer is replayed to late duplicates of the same request. */
+const REFRESH_REPLAY_MS = 30_000
+
 class RouterAuthProvider implements OAuthClientProvider {
   pendingUrl?: URL
   private issuedState?: string
+  private savedAt = 0
+  /** Fingerprints of refresh tokens the server refused with invalid_grant. */
+  private rejected = new Set<string>()
   constructor(
     private serverId: string,
     private store: Store,
@@ -133,6 +145,7 @@ class RouterAuthProvider implements OAuthClientProvider {
   }
   saveTokens(tokens: AuthState['tokens']): void {
     this.patch({ tokens })
+    this.savedAt = Date.now()
   }
   redirectToAuthorization(url: URL): void {
     // The address comes from the server, and it is opened in the browser, so only web links are accepted.
@@ -145,11 +158,86 @@ class RouterAuthProvider implements OAuthClientProvider {
   codeVerifier(): string {
     return this.st.verifier ?? ''
   }
+  /** Called by the refresh fetch when the server refuses a refresh token. */
+  refreshRejected(refreshToken: string): void {
+    if (this.rejected.size > 50) this.rejected.clear()
+    this.rejected.add(fingerprint(refreshToken))
+  }
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): void {
     if (scope === 'all') this.store.setAuth(this.serverId, undefined)
     else if (scope === 'client') this.patch({ client: undefined })
-    else if (scope === 'tokens') this.patch({ tokens: undefined })
+    else if (scope === 'tokens') {
+      // Keep tokens a parallel refresh just saved: the caller only lost the race with an older
+      // refresh token. Tokens whose own refresh token was refused are dead and are wiped.
+      const rt = this.st.tokens?.refresh_token
+      const newer = rt !== undefined && !this.rejected.has(fingerprint(rt))
+      if (newer && (this.rejected.size > 0 || Date.now() - this.savedAt < FRESH_TOKENS_MS)) return
+      this.patch({ tokens: undefined })
+    }
     else if (scope === 'verifier') this.patch({ verifier: undefined })
+  }
+}
+
+interface SavedResponse {
+  status: number
+  statusText: string
+  headers: [string, string][]
+  body: ArrayBuffer
+}
+
+function fingerprint(secret: string): string {
+  return createHash('sha256').update(secret).digest('hex')
+}
+
+function refreshTokenOf(init?: RequestInit): string | undefined {
+  if (init?.method?.toUpperCase() !== 'POST') return undefined
+  const b = init.body
+  const p = b instanceof URLSearchParams ? b : typeof b === 'string' ? new URLSearchParams(b) : undefined
+  if (p?.get('grant_type') !== 'refresh_token') return undefined
+  return p.get('refresh_token') ?? undefined
+}
+
+/**
+ * A fetch that lets only one token refresh per refresh token reach the server.
+ *
+ * The SDK refreshes on every 401, so a burst of calls on an expired token sends the same
+ * refresh token several times. Servers that rotate refresh tokens answer the second one with
+ * invalid_grant, and the SDK then wipes the saved sign-in. Here concurrent refreshes share one
+ * request, and a successful answer is replayed for a short while to callers that read the old
+ * refresh token just before it was replaced. Every caller gets its own copy of the response.
+ */
+export function singleFlightRefresh(onRejected?: (refreshToken: string) => void, base: typeof fetch = fetch): typeof fetch {
+  const flights = new Map<string, Promise<SavedResponse>>()
+  return async (input, init) => {
+    const rt = refreshTokenOf(init)
+    if (!rt) return base(input, init)
+    const url = input instanceof Request ? input.url : String(input)
+    const key = fingerprint(`${url}\n${rt}`)
+    let flight = flights.get(key)
+    if (!flight) {
+      flight = base(input, init).then(async (r) => {
+        const saved = { status: r.status, statusText: r.statusText, headers: [...r.headers] as [string, string][], body: await r.arrayBuffer() }
+        if (r.status === 400 || r.status === 401) {
+          try {
+            if (JSON.parse(new TextDecoder().decode(saved.body))?.error === 'invalid_grant') onRejected?.(rt)
+          } catch {
+            // Not JSON: the SDK reports it; nothing to record.
+          }
+        }
+        return saved
+      })
+      flights.set(key, flight)
+      flight.then(
+        (r) => {
+          if (r.status >= 200 && r.status < 300) setTimeout(() => flights.delete(key), REFRESH_REPLAY_MS).unref?.()
+          else flights.delete(key)
+        },
+        () => flights.delete(key)
+      )
+    }
+    const r = await flight
+    const empty = r.status === 204 || r.status === 205 || r.status === 304
+    return new Response(empty ? null : r.body.slice(0), { status: r.status, statusText: r.statusText, headers: r.headers })
   }
 }
 
@@ -169,6 +257,8 @@ export class Upstream {
   pid?: number
   instructions?: string
   auth?: RouterAuthProvider
+  /** Shared by every transport this server opens, so refreshes are deduplicated across reconnects. */
+  private fetch = singleFlightRefresh((rt) => this.auth?.refreshRejected(rt))
   private attempts = 0
   private restartTimer?: NodeJS.Timeout
   private stopping = false
@@ -249,7 +339,7 @@ export class Upstream {
     }
     const url = new URL(c.url ?? '')
     this.auth ??= new RouterAuthProvider(c.id, this.mgr.store, this.mgr.callbackUrl())
-    const opts = { requestInit: { headers: { ...c.headers } }, authProvider: this.auth }
+    const opts = { requestInit: { headers: { ...c.headers } }, authProvider: this.auth, fetch: this.fetch }
     return kind === 'http' ? new StreamableHTTPClientTransport(url, opts) : new SSEClientTransport(url, opts)
   }
 
@@ -392,6 +482,19 @@ export class Upstream {
     await t.finishAuth(code)
     this.auth!.pendingUrl = undefined
     await this.restart()
+  }
+
+  /**
+   * A call failed because the sign-in can't be renewed (no usable refresh token). Drop the
+   * connection and show "Sign-in required" now, instead of keeping a server that fails every call.
+   */
+  async authLost(): Promise<void> {
+    if (this.status !== 'ready' || !this.client) return
+    this.log('! sign-in expired and could not be renewed')
+    await this.stop()
+    // The sign-in link from the failed refresh belonged to the transport just closed; Sign in starts a fresh one.
+    if (this.auth) this.auth.pendingUrl = undefined
+    this.set('needs-auth', 'Sign-in required')
   }
 
   signOut(): void {

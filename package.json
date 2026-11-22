@@ -1,6 +1,6 @@
 {
   "name": "volante",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "One local MCP endpoint that connects your AI apps to every MCP server you use.",
   "author": "BE Aesthetics",
   "license": "MIT",
@@ -11,6 +11,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
+    "test:refresh": "node scripts/test-refresh-race.cjs",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "dist": "electron-vite build && electron-builder --win --config electron-builder.yml --publish never",
     "dist:mac": "electron-vite build && electron-builder --mac --config electron-builder.yml --publish never",

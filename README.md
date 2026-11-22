@@ -97,7 +97,7 @@ npm run dev
 
 Pushing a tag like `v1.0.0` builds both installers on GitHub Actions and attaches them to a draft release.
 
-`ROUTER_DATA_DIR=<folder>` runs against a separate config folder, which is handy for testing. `scripts/smoke-test.cjs` checks a running instance end to end against `scripts/fixture-server.cjs`.
+`ROUTER_DATA_DIR=<folder>` runs against a separate config folder, which is handy for testing. `scripts/smoke-test.cjs` checks a running instance end to end against `scripts/fixture-server.cjs`. `npm run test:refresh` checks that a burst of calls on an expired OAuth token refreshes once and keeps the sign-in (against a mock server that rotates refresh tokens).
 
 ## Credits
 
