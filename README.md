@@ -47,6 +47,7 @@ Volante is a desktop app that runs a single [MCP](https://modelcontextprotocol.i
 - **No name clashes.** Tools are prefixed per server (`webflow_acme__list_sites`, `github__create_issue`).
 - **One-click connect** for Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Antigravity, Gemini CLI and Codex, plus import of the servers those apps already have. Each app's config file is backed up (`*.volante.bak`) before its first edit.
 - **Activity log** of every request: arguments, result, duration and which app asked.
+- **Your AI can look after it.** Connected apps get a few `volante__` tools to check servers, read errors, restart them, start sign-ins and add Webflow workspaces, with no screen control. Adding or removing servers, connecting apps and widening permissions wait for your click in a Volante dialog. Your access token and saved secrets are never readable. Turn it off in **Settings → Router & security**.
 - **Stays out of the way.** Lives in the system tray or menu bar, can start when you sign in, and the stdio bridge starts it on demand for apps that launch MCP servers as processes.
 
 ## Install

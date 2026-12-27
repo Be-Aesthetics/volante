@@ -20,6 +20,7 @@ import { errMsg, type UpstreamManager } from './upstream'
 import type { Store } from './store'
 import { BRAND } from '../shared/brand'
 import { callbackPage } from './callback-page'
+import type { Control } from './control'
 
 const CALL_TIMEOUT_MS = 10 * 60_000
 const ACTIVITY_MAX = 1000
@@ -83,6 +84,8 @@ export class Router extends EventEmitter {
   private sessions = new Map<string, Session>()
   running = false
   error?: string
+  /** The app's own tools, listed ahead of the routed ones. */
+  control?: Control
   onOAuthCallback?: (serverId: string, state: string, code: string | null, error: string | null) => Promise<void>
 
   constructor(
@@ -253,12 +256,15 @@ export class Router extends EventEmitter {
 
   private instructions(): string {
     const ups = this.ups.all().filter((u) => u.status === 'ready')
-    if (!ups.length) return `${BRAND.name} routes to your local MCP servers. None are connected right now.`
+    const own = this.control?.list().length
+      ? `\nTools prefixed "${BRAND.clientKey}__" manage ${BRAND.name} itself: check status, sign servers in, add or change them. Use them instead of controlling the screen.`
+      : ''
+    if (!ups.length) return `${BRAND.name} routes to your local MCP servers. None are connected right now.${own}`
     const lines = ups.map((u) => {
       const head = `- ${u.cfg.name}: tools are prefixed "${u.cfg.prefix}__".`
       return u.instructions ? `${head}\n  ${u.instructions.replace(/\n/g, '\n  ')}` : head
     })
-    return `${BRAND.name} routes to several MCP servers through one connection.\n${lines.join('\n')}`
+    return `${BRAND.name} routes to several MCP servers through one connection.${own}\n${lines.join('\n')}`
   }
 
   private makeServer(): Server {
@@ -276,18 +282,29 @@ export class Router extends EventEmitter {
     const clientName = (): string | undefined => server.getClientVersion()?.name
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [...this.ups.toolIndex().entries()].map(([name, { up, tool }]) => ({
-        ...tool,
-        name,
-        description: `[${up.cfg.name}] ${tool.description ?? ''}`.trim()
-      }))
+      tools: [
+        ...(this.control?.list() ?? []),
+        ...[...this.ups.toolIndex().entries()]
+          .filter(([name]) => !this.control?.has(name))
+          .map(([name, { up, tool }]) => ({
+            ...tool,
+            name,
+            description: `[${up.cfg.name}] ${tool.description ?? ''}`.trim()
+          }))
+      ]
     }))
 
     server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
       const name = req.params.name
-      const hit = this.ups.toolIndex().get(name)
       const started = Date.now()
       const base = { kind: 'tool' as const, name, client: clientName(), args: preview(req.params.arguments) }
+      if (this.control?.has(name)) {
+        const r = await this.control.call(name, req.params.arguments, clientName(), extra.signal)
+        const text = resultText(r)
+        this.activity.add({ ...base, server: BRAND.name, ms: Date.now() - started, ok: !r.isError, error: r.isError ? text.slice(0, 300) : undefined, result: preview(text) })
+        return r
+      }
+      const hit = this.ups.toolIndex().get(name)
       if (!hit || !hit.up.client) {
         this.activity.add({ ...base, ok: false, error: 'Unknown or disabled tool', ms: 0 })
         return { isError: true, content: [{ type: 'text', text: `${BRAND.name}: tool "${name}" is not available. It may be disabled or its server is offline.` }] }
@@ -376,7 +393,7 @@ export class Router extends EventEmitter {
     return server
   }
 
-  private broadcastListChanged(): void {
+  broadcastListChanged(): void {
     for (const [, s] of this.sessions) {
       void s.server.sendToolListChanged().catch(() => {})
       void s.server.sendPromptListChanged().catch(() => {})

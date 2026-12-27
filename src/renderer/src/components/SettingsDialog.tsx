@@ -155,6 +155,15 @@ export default function SettingsDialog({ settings, onClose }: { settings: Settin
               <>
                 <div className="srow">
                   <div className="l">
+                    <div className="t">Let AI apps manage {BRAND.name}</div>
+                    <div className="h">Your AI can check servers, restart them and start sign-ins. It asks you here before adding or removing anything, or getting more access.</div>
+                  </div>
+                  <div className="c">
+                    <Switch checked={settings.aiControl} onChange={(v) => update({ aiControl: v })} />
+                  </div>
+                </div>
+                <div className="srow">
+                  <div className="l">
                     <div className="t">Port</div>
                     <div className="h">{BRAND.name} listens on 127.0.0.1 only. Default {DEFAULT_PORT}. Connected apps are rewritten when this changes.</div>
                   </div>

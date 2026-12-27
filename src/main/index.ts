@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import { Store, newToken } from './store'
 import { BRAND } from '../shared/brand'
 import { UpstreamManager } from './upstream'
 import { Activity, Router } from './router'
+import { Control, type Approval } from './control'
 import { fixShellPath } from './shell-path'
 import { connectClient, disconnectClient, importCandidates, listClients, refreshConnected, removeFromClient, snippet, type Endpoint } from './clients'
 
@@ -152,6 +153,7 @@ async function applySettings(patch: Partial<Settings>): Promise<Settings> {
   const endpointChanged = prev.port !== next.port || prev.token !== next.token || prev.requireToken !== next.requireToken
   if (prev.port !== next.port) await router.start()
   if (endpointChanged) refreshConnected(endpoint())
+  if (prev.aiControl !== next.aiControl) router.broadcastListChanged()
   pushState()
   return next
 }
@@ -162,7 +164,8 @@ async function applySettings(patch: Partial<Settings>): Promise<Settings> {
 function newServer(p: Partial<ServerConfig>): ServerConfig {
   const name = p.name?.trim() || 'Server'
   let prefix = p.prefix?.trim() || slugPrefix(name)
-  const taken = new Set(store.servers.map((s) => s.prefix))
+  // The app's own tools use its key as their prefix.
+  const taken = new Set([BRAND.clientKey, ...store.servers.map((s) => s.prefix)])
   for (let i = 2; taken.has(prefix); i++) prefix = `${slugPrefix(name)}_${i}`
   return {
     id: randomUUID(),
@@ -180,6 +183,36 @@ function newServer(p: Partial<ServerConfig>): ServerConfig {
     overrides: p.overrides ?? {},
     source: p.source
   }
+}
+
+/** Opens a server's sign-in page, starting the sign-in first if needed. False when it doesn't need one. */
+async function signIn(id: string): Promise<boolean> {
+  const u = ups.get(id)
+  if (!u) return false
+  if (!u.auth?.pendingUrl) await u.restart()
+  if (!u.auth?.pendingUrl) return false
+  await shell.openExternal(u.auth.pendingUrl.href)
+  return true
+}
+
+const APPROVAL_MS = 2 * 60_000
+
+/** A native dialog over the window, so only a person at the computer can answer it. No answer means no. */
+async function approve(a: Approval, signal?: AbortSignal): Promise<boolean> {
+  showWindow()
+  const opts = {
+    type: 'question' as const,
+    title: BRAND.name,
+    message: a.title,
+    detail: a.detail,
+    buttons: [a.action, "Don't allow"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    signal: AbortSignal.any([AbortSignal.timeout(APPROVAL_MS), ...(signal ? [signal] : [])])
+  }
+  const { response } = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
+  return response === 0 && !opts.signal.aborted
 }
 
 function registerIpc(): void {
@@ -205,10 +238,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('server:logs', (_e, id: string) => ups.get(id)?.stderr ?? [])
   ipcMain.handle('server:signin', async (_e, id: string) => {
-    const u = ups.get(id)
-    if (!u) return
-    if (!u.auth?.pendingUrl) await u.restart()
-    if (u.auth?.pendingUrl) await shell.openExternal(u.auth.pendingUrl.href)
+    await signIn(id)
   })
   ipcMain.handle('server:signout', async (_e, id: string) => {
     const u = ups.get(id)
@@ -264,6 +294,23 @@ function init(): void {
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: store.settings.launchAtLogin, args: ['--hidden'] })
   ups = new UpstreamManager(store, () => `http://127.0.0.1:${store.settings.port}/oauth/callback`)
   router = new Router(store, ups, activity)
+  router.control = new Control({
+    version: app.getVersion(),
+    ups,
+    enabled: () => store.settings.aiControl,
+    router: () => router.status(),
+    activity: () => activity.entries,
+    clients: listClients,
+    connectApp: (id) => connectClient(id, endpoint()),
+    disconnectApp: disconnectClient,
+    addServer: (p) => {
+      const cfg = newServer(p)
+      void ups.add(cfg)
+      return cfg
+    },
+    signIn,
+    approve
+  })
 
   router.onOAuthCallback = async (serverId, state, code, err) => {
     if (err || !code) throw new Error(err ?? 'No authorization code')

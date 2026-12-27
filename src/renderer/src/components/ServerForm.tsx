@@ -10,6 +10,7 @@ export function validate(d: Draft, others: ServerConfig[]): string | null {
   if (!d.name?.trim()) return 'Give the server a name.'
   const prefix = d.prefix?.trim() || slugPrefix(d.name)
   if (!/^[a-zA-Z0-9_-]{1,24}$/.test(prefix)) return 'Prefix can only use letters, numbers, - and _ (max 24).'
+  if (prefix === BRAND.clientKey) return `The prefix "${prefix}" is used by ${BRAND.name}'s own tools.`
   if (others.some((o) => o.id !== d.id && o.prefix === prefix)) return `Another server already uses the prefix "${prefix}".`
   if (d.transport === 'stdio' && !d.command?.trim()) return 'Enter the command that starts the server.'
   if (d.transport !== 'stdio') {

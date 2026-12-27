@@ -83,6 +83,8 @@ export interface Settings {
   launchAtLogin: boolean
   startHidden: boolean
   closeToTray: boolean
+  /** Offer the app's own management tools to connected AI apps. */
+  aiControl: boolean
 }
 
 export interface RouterStatus {
@@ -142,7 +144,8 @@ export function defaultSettings(): Settings {
     theme: { mode: BRAND.defaultMode, accent: DEFAULT_ACCENT },
     launchAtLogin: false,
     startHidden: false,
-    closeToTray: true
+    closeToTray: true,
+    aiControl: true
   }
 }
 

@@ -65,6 +65,22 @@ async function main() {
   check('prompts are namespaced', prompts.includes('fx__summarize'), prompts.join(', '))
   const pr = await c.getPrompt({ name: 'fx__summarize' })
   check('prompts route', pr.messages.length === 1)
+
+  // The app's own tools (prefix = the app's key). The name differs per brand, so find it.
+  const own = names.find((n) => n.endsWith('__remove_server'))?.replace(/remove_server$/, '')
+  check('own management tools are listed', !!own && ['status', 'sign_in', 'add_webflow_workspace'].every((n) => names.includes(own + n)))
+  const servers = async () => JSON.parse(text(await c.callTool({ name: own + 'status', arguments: {} }))).servers
+  check('status reports every server', (await servers()).length === 3, (await servers()).map((x) => `${x.prefix} ${x.status}`).join(', '))
+  const details = await c.callTool({ name: own + 'server_details', arguments: { server: 'fx' } })
+  check('details never include the access token', !details.isError && !text(details).includes(token))
+  const wrong = await c.callTool({ name: own + 'restart_server', arguments: { server: 'nope' } })
+  check('an unknown server is an error', wrong.isError === true, text(wrong))
+  // Removing asks the person first. Hang up while the dialog is open: nothing may change.
+  const hangUp = new AbortController()
+  setTimeout(() => hangUp.abort(), 1500)
+  const gone = await c.callTool({ name: own + 'remove_server', arguments: { server: 'fx' } }, undefined, { signal: hangUp.signal }).then(() => 'answered', () => 'aborted')
+  await new Promise((r) => setTimeout(r, 500))
+  check('an unanswered removal changes nothing', gone === 'aborted' && (await servers()).some((x) => x.prefix === 'fx' && x.status === 'ready'), gone)
   await c.transport.terminateSession()
   await c.close()
 
