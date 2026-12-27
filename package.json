@@ -1,6 +1,6 @@
 {
   "name": "volante",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "One local MCP endpoint that connects your AI apps to every MCP server you use.",
   "author": "BE Aesthetics",
   "license": "MIT",
